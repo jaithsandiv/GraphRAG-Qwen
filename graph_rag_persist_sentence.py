@@ -1,3 +1,4 @@
+# .venv\Scripts\activate
 # graph_rag_persist_sentence.py
 """
 Graph-RAG (persistent) — Chroma + SentenceTransformers + Qwen small
@@ -26,10 +27,10 @@ EMBS_NPY = "embeddings.npy"
 GRAPH_GP = "graph.gpickle"
 
 CHUNK_SIZE = 400
-TOP_K = 6
+TOP_K = 50  # Retrieve more chunks to search broadly across all documents
 GRAPH_K = 3
-EXPAND_HOPS = 1
-MAX_CONTEXT_CHUNKS = 6
+EXPAND_HOPS = 2  # Expand more to cover more related chunks
+MAX_CONTEXT_CHUNKS = 30  # Allow more context chunks for comprehensive answer
 # -----------------------------------
 
 def debug(msg): print(f"[DEBUG] {msg}", flush=True)
@@ -226,14 +227,48 @@ def build_generator(model_name: str):
     gen = pipeline("text-generation", model=model, tokenizer=tokenizer, device_map="auto")
     return gen
 
-def generate_one_sentence(generator, query: str, contexts: List[str], max_new_tokens: int = 64):
+def generate_one_sentence(generator, query: str, contexts: List[str], max_new_tokens: int = 100):
     prompt = (
         "Using only the passages below, answer the question in **one concise sentence**. "
+        "Search through ALL the passages carefully to find the most relevant information. "
         "If you cannot find the answer in the passages, reply exactly: \"I don't know from the provided context.\"\n\n"
         f"Passages:\n{'\n\n---\n\n'.join(contexts)}\n\nQuestion: {query}\n\nOne-sentence answer:"
     )
-    out = generator(prompt, max_new_tokens=max_new_tokens, do_sample=False, return_full_text=False)
+    # Add stopping criteria to prevent repetition
+    out = generator(
+        prompt, 
+        max_new_tokens=max_new_tokens, 
+        do_sample=False, 
+        return_full_text=False,
+        num_return_sequences=1,
+        eos_token_id=generator.tokenizer.eos_token_id,
+        pad_token_id=generator.tokenizer.eos_token_id,
+        repetition_penalty=1.2  # Penalize repetition
+    )
     txt = out[0].get("generated_text") if "generated_text" in out[0] else out[0].get("text","")
+    
+    # Post-process to extract only the first sentence and remove repetitions
+    txt = txt.strip()
+    
+    # Split by common sentence endings and take only the first sentence
+    for delimiter in ['. ', '.\n', '? ', '?\n', '! ', '!\n']:
+        if delimiter in txt:
+            txt = txt.split(delimiter)[0] + delimiter.strip()
+            break
+    
+    # If "I don't know" appears, ensure we only keep the first occurrence
+    if "I don't know" in txt.lower():
+        # Find the first occurrence and cut off everything after it completes
+        idx = txt.lower().find("i don't know")
+        if idx != -1:
+            # Extract from that point and find the end of the sentence
+            remaining = txt[idx:]
+            for end_char in ['.', '?', '!']:
+                if end_char in remaining:
+                    remaining = remaining[:remaining.index(end_char) + 1]
+                    break
+            txt = remaining
+    
     return txt.strip()
 
 def main():
